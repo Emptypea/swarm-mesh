@@ -1,0 +1,4 @@
+build/
+secrets.h
+__pycache__/
+frames/
