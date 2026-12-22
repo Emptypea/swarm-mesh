@@ -1,0 +1,120 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SwarmMesh simulation replay</title>
+<style>body{margin:0;background:#0f1417;display:grid;place-items:center;min-height:100vh}canvas{max-width:100%}</style>
+<canvas id="c" width="1280" height="720"></canvas>
+<!-- trace.js is written by the `trace` program; see record.sh -->
+<script src="trace.js"></script>
+<script>
+const T = window.TRACE, g = c.getContext('2d');
+const BG = '#0f1417', INK = '#e8edf0', DIM = '#8b9aa3', LINE = '#2a353c';
+const ROUTE = '#3fb68b', BAD = '#ff6b5e', CMD = '#ffd166', VIDEO = '#58a6ff';
+const SLOW = 20, BEFORE = 10, AFTER = 110, CARD = 3500, TRAVEL = 240;
+const POS = {1: [110, 345], 2: [330, 205], 3: [330, 485], 4: [550, 345], 5: [745, 345]};
+const LINKS = [[1, 2], [1, 3], [2, 3], [2, 4], [3, 4], [4, 5]];
+const kills = T.gaps.map(x => x[0]);
+
+// Simulated time -> screen time: real time, except 20x slower around each failure.
+function screen(t) {
+  let s = t;
+  for (const k of kills) s += Math.min(Math.max(t - (k - BEFORE), 0), BEFORE + AFTER) * (SLOW - 1);
+  return s;
+}
+function sim(s) {
+  let lo = 0, hi = T.end;
+  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; screen(m) < s ? lo = m : hi = m; }
+  return lo;
+}
+window.DURATION = screen(T.end) + CARD;
+const packets = T.packets.map(p => [screen(p[0]), ...p.slice(1)]);
+
+const latest = (list, t) => { let r; for (const x of list) { if (x[0] > t) break; r = x; } return r; };
+function text(s, x, y, size = 16, color = INK, weight = 400, align = 'left') {
+  g.font = `${weight} ${size}px system-ui, "Segoe UI", sans-serif`;
+  g.fillStyle = color; g.textAlign = align; g.fillText(s, x, y);
+}
+const off = document.createElement('canvas'); off.width = 96; off.height = 72;
+function camera(node, t, x, y, w, h) {
+  const img = latest(T.images.filter(i => i[1] === node), t);
+  g.fillStyle = '#000'; g.fillRect(x, y, w, h);
+  if (img) {
+    const bytes = atob(img[3]), o = off.getContext('2d'), d = o.createImageData(96, 72);
+    for (let i = 0; i < bytes.length; i++) {
+      const v = bytes.charCodeAt(i), tint = node === 4 ? [v / 3, v, v] : [v, v / 3, v];
+      d.data.set([...tint, 255], i * 4);
+    }
+    o.putImageData(d, 0, 0); g.imageSmoothingEnabled = false; g.drawImage(off, x, y, w, h);
+  }
+  text(`Drone ${node} camera`, x, y + h + 21, 15, INK, 600);
+  const recent = T.images.filter(i => i[1] === node && i[0] <= t && i[0] > t - 1000).length;
+  text(img ? `${Math.min(recent, 99)} images in last second` : 'waiting', x, y + h + 41, 14, DIM);
+}
+
+window.draw = s => {
+  const t = sim(s), nodes = (latest(T.routes, t) || T.routes[0])[1], alive = n => nodes[n - 1][0], next = (n, d) => nodes[n - 1][d];
+  const slow = kills.find(k => t >= k - BEFORE && t < k + AFTER);
+  g.fillStyle = BG; g.fillRect(0, 0, 1280, 720);
+  text('SwarmMesh', 40, 52, 28, INK, 700);
+  text('Simulated radio, real protocol code. Not a hardware test.', 40, 78, 16, DIM);
+
+  for (const [a, b] of LINKS) {
+    const used = alive(a) && alive(b) && (next(b, 1) === a || next(a, 1) === b);
+    g.strokeStyle = used ? ROUTE : LINE; g.lineWidth = used ? 5 : 2;
+    g.setLineDash(used ? [] : [5, 7]);
+    g.beginPath(); g.moveTo(...POS[a]); g.lineTo(...POS[b]); g.stroke();
+  }
+  g.setLineDash([]);
+  if (s < screen(T.end)) for (const [at, from, to, type] of packets) {
+    if (at > s) break;
+    if (at < s - TRAVEL || to === 255) continue;
+    const f = (s - at) / TRAVEL, [x1, y1] = POS[from], [x2, y2] = POS[to], big = type === 3 || type === 4;
+    // Offset by direction so both ways stay visible.
+    const L = Math.hypot(x2 - x1, y2 - y1), o = 9, ox = -(y2 - y1) / L * o, oy = (x2 - x1) / L * o;
+    g.globalAlpha = big ? 1 : slow ? .9 : .45;
+    g.fillStyle = !alive(to) ? BAD : big ? CMD : VIDEO;
+    g.beginPath(); g.arc(x1 + (x2 - x1) * f + ox, y1 + (y2 - y1) * f + oy, big ? 7 : 3.5, 0, 7); g.fill();
+  }
+  g.globalAlpha = 1;
+  for (const n of [1, 2, 3, 4, 5]) {
+    const [x, y] = POS[n], up = alive(n);
+    g.fillStyle = up ? '#1d282e' : '#2b1715'; g.strokeStyle = up ? INK : BAD; g.lineWidth = 3;
+    g.beginPath(); n === 1 ? g.roundRect(x - 30, y - 30, 60, 60, 10) : g.arc(x, y, 30, 0, 7); g.fill(); g.stroke();
+    text(n, x, y + 8, 22, up ? INK : BAD, 700, 'center');
+    const above = n === 2;
+    text(n === 1 ? 'Ground' : n < 4 ? 'Relay drone' : 'Camera drone', x, above ? y - 42 : y + 53, 15, DIM, 400, 'center');
+    if (!up) text('NO POWER', x, above ? y - 62 : y + 74, 15, BAD, 700, 'center');
+  }
+  const legend = [[VIDEO, 'video, telemetry'], [CMD, 'command, reply'], [BAD, 'sent to dead relay'], [ROUTE, 'route to ground']];
+  legend.forEach(([col, s], i) => {
+    const x = 40 + [0, 165, 320, 490][i];
+    g.fillStyle = col;
+    if (i < 3) { g.beginPath(); g.arc(x + 5, 633, 5, 0, 7); g.fill(); } else g.fillRect(x - 6, 630, 16, 5);
+    text(s, x + 17, 638, 14, DIM);
+  });
+  text('Each dot is one radio transmission, including retries. Dot travel is slowed to be visible.', 40, 666, 14, DIM);
+  text(`${(t / 1000).toFixed(slow ? 3 : 1)} s`, 640, 52, 24, slow ? BAD : INK, 700, 'right');
+  text(slow !== undefined ? `${SLOW}x slow motion` : 'real time', 640, 76, 15, slow ? BAD : DIM, 400, 'right');
+
+  camera(4, t, 830, 40, 192, 144); camera(5, t, 1048, 40, 192, 144);
+  text('Events', 830, 268, 17, INK, 700);
+  const events = T.log.concat(T.gaps.map(([k, gap]) => [k + gap, 'ok', `drone 4 data back after ${gap.toFixed(0)} ms`]))
+    .sort((a, b) => a[0] - b[0]).filter(e => e[0] <= t).slice(-13);
+  events.forEach(([at, kind, s], i) => {
+    const y = 298 + i * 28;
+    text((at / 1000).toFixed(2), 872, y, 14, DIM, 400, 'right');
+    text(s, 886, y, 15, {cmd: CMD, kill: BAD, bad: BAD, ok: ROUTE}[kind]);
+  });
+
+  if (s > screen(T.end)) {
+    g.globalAlpha = Math.min((s - screen(T.end)) / 400, 1);
+    g.fillStyle = BG; g.fillRect(0, 100, 800, 500);
+    const sent = T.log.filter(e => e[1] === 'cmd').length, ok = T.log.filter(e => / delivered after/.test(e[2])).length;
+    const rows = [[T.gaps.map(x => x[1].toFixed(0)).join(' and ') + ' ms', 'without data from drone 4 at the two relay failures'],
+      [`${ok} of ${sent}`, 'commands delivered, two of them sent 5 ms after a failure'],
+      [`${T.images.length}`, `images received, ${T.corrupt} corrupted`]];
+    rows.forEach(([a, b], i) => { text(a, 60, 215 + i * 120, 46, INK, 700); text(b, 60, 247 + i * 120, 18, DIM); });
+    g.globalAlpha = 1;
+  }
+};
+if (!location.hash) { const t0 = performance.now(); (function loop() { draw((performance.now() - t0) % DURATION); requestAnimationFrame(loop); })(); }
+</script>

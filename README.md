@@ -13,6 +13,27 @@ ESP32-CAM. It has **not** been run on hardware or flown. Bench-test it before tr
 - Video uses parity fragments to repair losses, and its frame rate adapts to the path.
 - Every frame is authenticated. Recorded commands cannot be replayed. Traffic is not encrypted.
 
+## Demo
+
+![Drones over a simulated town rerouting after a relay loses power](docs/swarm-3d.gif)
+
+[Watch the full video](docs/swarm-3d.mp4). This is a **simulation**, not a hardware test:
+
+- **Flight:** four quadcopters with simulated rotor physics fly over a town in Gazebo. A relay's
+  motors are cut and it falls. The drones are drawn larger than life so you can see them.
+- **Network:** the same protocol code that compiles into the firmware runs along the recorded
+  flight, over a modelled radio. Buildings block the signal; trees and reflections are ignored.
+  Routes are not scripted: the drones start relaying when a building cuts their direct link.
+- **Camera panels:** Gazebo's own camera images, as received through the mesh.
+- **One run of many:** the same flight was repeated with 40 radio seeds. The relay that fails was
+  in use in 22 of them, and drone 4 was silent for 36 to 96 ms (median 55). The video shows the
+  first of those, 41 ms. All commands arrived and no image was corrupted in any of the 40.
+- The commands show that messages arrive. They do not steer the drones, whose route is fixed.
+
+A [closer look at the individual transmissions](docs/demo.mp4) uses the 2D simulator. To rebuild
+the videos, run `demo/gazebo/record.sh` and `demo/record.sh`. For results over many runs
+instead of one, see [docs/DESIGN.md](docs/DESIGN.md).
+
 ## Try it without hardware
 
 ```bash
@@ -71,6 +92,7 @@ or whatever you fly. That adapter must also do the following:
 | `src/` | The protocol, plain C++17 with no Arduino dependency |
 | `examples/SwarmNode/` | ESP32 firmware: ESP-NOW driver, camera, UART |
 | `sim/` | Radio simulator, benchmark, live demo |
+| `demo/` | Everything that makes the videos, including the Gazebo world |
 | `tests/` | Unit tests and simulated-swarm tests |
 | `tools/ground.py` | Ground-station console and web view |
 | `docs/DESIGN.md` | How it works, trade-offs, measurements, limits |

@@ -26,3 +26,9 @@ if(UNIX)
   add_executable(live sim/live.cpp)
   target_link_libraries(live swarm_mesh)
 endif()
+
+# Used by demo/record.sh to make the video in docs/
+add_executable(trace demo/trace.cpp)
+target_link_libraries(trace swarm_mesh)
+add_executable(gazebo_trace demo/gazebo/trace.cpp)
+target_link_libraries(gazebo_trace swarm_mesh)

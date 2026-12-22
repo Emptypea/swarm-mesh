@@ -1,0 +1,138 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SwarmMesh over a town, simulated in Gazebo</title>
+<canvas id="c" width="1280" height="720"></canvas>
+<script src="/data.js"></script>
+<script src="/trace.js"></script>
+<script>
+const T = TRACE, g = c.getContext('2d'), F = T.fail;
+const INK = '#ffffff', DIM = '#c9d2d8', ROUTE = '#4dffb0', BAD = '#ff6b5e', CMD = '#ffd84d', VIDEO = '#6cc4ff', PANEL = 'rgba(12,17,21,.78)';
+// [simulated start, end, playback speed, camera]
+const CUTS = [[800, 6500, 1, 'launch'], [6500, F - 3000, 4, 'wide'], [F - 3000, F - 10, 1, 'wide'],
+              [F - 10, F + 110, .05, 'wide'], [F + 110, T.end - 200, 1, 'wide']];
+const CARD = 4500, TRAVEL = 260;
+let acc = 0;
+for (const k of CUTS) { k.push(acc); acc += (k[1] - k[0]) / k[2]; }
+const FILM = acc;
+window.DURATION = FILM + CARD;
+const cutAt = s => CUTS.findLast(k => s >= k[4]);
+const sim = s => { const k = cutAt(Math.min(s, FILM - 1)); return k[0] + (Math.min(s, FILM - 1) - k[4]) * k[2]; };
+const screen = t => { const k = CUTS.find(k => t >= k[0] && t < k[1]); return k ? k[4] + (t - k[0]) / k[2] : -1e9; };
+const packets = T.packets.map(p => [screen(p[0]), ...p.slice(1)]).filter(p => p[0] >= 0);
+
+function last(list, t) {  // binary search: newest entry at or before t
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; list[m][0] <= t ? lo = m + 1 : hi = m; }
+  return lo - 1;
+}
+function pose(id, t) {
+  const p = POSES[id];
+  if (id === 1) return p[0].slice(1);
+  const i = Math.max(0, last(p, t)), a = p[i], b = p[Math.min(i + 1, p.length - 1)], f = b[0] > a[0] ? Math.min((t - a[0]) / (b[0] - a[0]), 1) : 0;
+  return a.slice(1).map((v, k) => v + (b[k + 1] - v) * f);
+}
+function project(p, t) {
+  const [cx, cy, cz, yaw] = pose(0, t), [dx, dy, dz] = [p[0] - cx, p[1] - cy, p[2] - cz], {pitch, fov} = CAMERA;
+  const f = dx * Math.cos(yaw) + dy * Math.sin(yaw), l = -dx * Math.sin(yaw) + dy * Math.cos(yaw), k = 640 / Math.tan(fov / 2);
+  const depth = f * Math.cos(pitch) - dz * Math.sin(pitch), up = f * Math.sin(pitch) + dz * Math.cos(pitch);
+  return [640 - k * l / depth, 360 - k * up / depth];
+}
+const cache = new Map();
+async function image(url) {
+  if (!cache.has(url)) {
+    const i = new Image(); i.src = url; await i.decode();
+    cache.set(url, i);
+    if (cache.size > 12) cache.delete(cache.keys().next().value);
+  }
+  return cache.get(url);
+}
+const footage = (cam, t) => { const l = FRAMES[cam]; return image(`/rec/${cam}/${l[Math.max(0, last(l, t))][1]}`); };
+function text(s, x, y, size = 16, color = INK, weight = 500, align = 'left', halo = false) {
+  g.font = `${weight} ${size}px system-ui, "Segoe UI", sans-serif`; g.textAlign = align;
+  if (halo) { g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 4; g.lineJoin = 'round'; g.strokeText(s, x, y); }
+  g.fillStyle = color; g.fillText(s, x, y);
+}
+function panel(x, y, w, h) { g.fillStyle = PANEL; g.beginPath(); g.roundRect(x, y, w, h, 8); g.fill(); }
+
+window.draw = async s => {
+  const t = sim(s), cut = cutAt(Math.min(s, FILM - 1)), wide = cut[3] === 'wide', slow = cut[2] < 1;
+  const nodes = T.routes[Math.max(0, last(T.routes, t))][1], alive = n => nodes[n - 1][0], next = (n, d) => nodes[n - 1][d];
+  g.drawImage(await footage(cut[3], t), 0, 0, 1280, 720);
+
+  if (wide) {
+    const at = {}; for (const n of [1, 2, 3, 4, 5]) at[n] = project(pose(n, t), t);
+    const clear = T.links[Math.max(0, last(T.links, t))][1];  // pairs 12 13 14 15 23 24 25 34 35 45
+    if (clear[2] === '0') {
+      const [a, b] = [at[1], at[4]], m = [a[0] + (b[0] - a[0]) * .42, a[1] + (b[1] - a[1]) * .42];
+      g.strokeStyle = BAD; g.lineWidth = 3; g.setLineDash([7, 7]);
+      g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+      text('✕ direct path blocked by building', m[0] - 14, m[1] + 6, 14, '#ffb3ab', 600, 'left', true);
+    }
+    for (let a = 1; a <= 5; a++) for (let b = a + 1; b <= 5; b++) {
+      if (!alive(a) || !alive(b) || !(next(b, 1) === a || next(a, 1) === b)) continue;
+      for (const [w, col] of [[7, 'rgba(0,0,0,.45)'], [3.5, ROUTE]]) { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); g.moveTo(...at[a]); g.lineTo(...at[b]); g.stroke(); }
+    }
+    if (s < FILM) for (const [start, from, to, type] of packets) {
+      if (start > s) break;
+      if (start < s - TRAVEL || (cut[2] > 1 && Math.round(start * 1000) % 4)) continue;
+      const f = (s - start) / TRAVEL, [x1, y1] = at[from], [x2, y2] = at[to], big = type === 3 || type === 4;
+      const L = Math.hypot(x2 - x1, y2 - y1) || 1, ox = -(y2 - y1) / L * 6, oy = (x2 - x1) / L * 6;
+      g.globalAlpha = big || slow ? 1 : .6;
+      g.fillStyle = !alive(to) ? BAD : big ? CMD : VIDEO;
+      g.beginPath(); g.arc(x1 + (x2 - x1) * f + ox, y1 + (y2 - y1) * f + oy, big ? 5.5 : 3, 0, 7); g.fill();
+    }
+    g.globalAlpha = 1;
+    const name = {1: 'Ground station', 2: 'Relay 2', 3: 'Relay 3', 4: 'Camera drone 4', 5: 'Camera drone 5'};
+    for (const n of [1, 2, 3, 4, 5]) {
+      const [x, y] = at[n], up = alive(n);
+      g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 5; g.beginPath(); g.arc(x, y, 17, 0, 7); g.stroke();
+      g.strokeStyle = up ? INK : BAD; g.lineWidth = 2.5; g.beginPath(); g.arc(x, y, 17, 0, 7); g.stroke();
+      const left = n === 1 ? Math.max(x, 62) : Math.min(x, 1200);
+      text(name[n] + (up ? '' : ': no power'), left, y - 26, 15, up ? INK : BAD, 700, 'center', true);
+    }
+  }
+
+  panel(0, 0, 1280, 44);
+  text('SwarmMesh', 20, 29, 20, INK, 700);
+  text('Gazebo flight + simulated radio, running the real protocol code. Not a hardware test.', 158, 28, 15, DIM);
+  text(cut[2] === 1 ? 'real time' : cut[2] > 1 ? `${cut[2]}x speed` : '20x slow motion', 1180, 28, 15, slow ? BAD : DIM, 600, 'right');
+  text((t / 1000).toFixed(slow ? 2 : 1) + ' s', 1262, 29, 18, slow ? BAD : INK, 700, 'right');
+
+  if (wide && s < FILM) {
+    if (t > F - 400 && t < F + 5500) {
+      panel(1012, 52, 256, 208); g.drawImage(await footage('relay', t), 1020, 60, 240, 170);
+      text('Close-up of relay 2', 1020, 250, 14, DIM);
+    }
+    panel(790, 510, 478, 200);
+    for (const [n, x] of [[4, 798], [5, 1034]]) {
+      const list = T.images.filter(i => i[1] === n), i = last(list, t);
+      g.fillStyle = '#000'; g.fillRect(x, 518, 226, 160);
+      if (i >= 0) g.drawImage(await image(`/rec/cam${n}/${list[i][3]}`), 0, 14, 320, 226, x, 518, 226, 160);
+      const fps = list.filter(e => e[0] <= t && e[0] > t - 2000).length / 2;
+      text(`Drone ${n}, as received`, x, 698, 14, INK, 600);
+      text(`${fps.toFixed(0)} fps`, x + 226, 698, 14, DIM, 500, 'right');
+    }
+    const events = T.log.concat([[F + T.gap, 'ok', `drone 4 data back after ${T.gap.toFixed(0)} ms`]]).sort((a, b) => a[0] - b[0]).filter(e => e[0] <= t).slice(-4);
+    const top = 708 - events.length * 25;
+    if (events.length) panel(12, top - 6, 440, events.length * 25 + 8);
+    events.forEach(([when, kind, m], i) => {
+      text((when / 1000).toFixed(2), 66, top + 14 + i * 25, 14, DIM, 500, 'right');
+      text(m, 78, top + 14 + i * 25, 15, {cmd: CMD, ok: ROUTE, bad: BAD}[kind], 600);
+    });
+    [[VIDEO, 'video'], [CMD, 'command'], [BAD, 'to dead relay']].forEach(([col, m], i) => {
+      const x = 470 + [0, 70, 170][i];
+      g.fillStyle = col; g.beginPath(); g.arc(x, 701, 5, 0, 7); g.fill(); text(m, x + 10, 706, 14, INK, 600, 'left', true);
+    });
+  }
+  if (s >= FILM) {
+    g.fillStyle = `rgba(12,17,21,${Math.min((s - FILM) / 500, 1) * .86})`; g.fillRect(0, 44, 1280, 676);
+    if (s > FILM + 300) {
+      [[`${T.gap.toFixed(0)} ms`, 'without data from drone 4 when its relay lost power'],
+       [`${T.commands[0]} of ${T.commands[1]}`, 'commands delivered, one of them sent 5 ms after the failure'],
+       [`${T.images.length}`, `camera images received over the mesh, ${T.corrupt} corrupted`]]
+        .forEach(([a, b], i) => { text(a, 160, 220 + i * 130, 56, INK, 700); text(b, 160, 254 + i * 130, 20, DIM); });
+      text('Radio model: buildings block, trees do not. One simulated run; drones drawn larger than life.', 160, 650, 16, DIM);
+    }
+  }
+};
+</script>

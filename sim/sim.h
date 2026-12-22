@@ -52,7 +52,7 @@ class SimNode : public Radio, public App {
 
   World& world;
   Config cfg;
-  double x, y, vx = 0, vy = 0;
+  double x, y, vx = 0, vy = 0, z = 0;
   bool alive = false;
   uint32_t boot = 0;
   std::unique_ptr<MeshNode> node;
@@ -107,9 +107,10 @@ class World {
   }
 
   double rssi(const SimNode& a, const SimNode& b) const {
-    const double d = std::max(1.0, std::hypot(a.x - b.x, a.y - b.y));
+    const double d = std::max(1.0, std::hypot(a.x - b.x, a.y - b.y, a.z - b.z));
     const auto s = shadow.find(std::minmax(a.cfg.id, b.cfg.id));
-    return 20.0 - 40.0 - 10 * path_exp * std::log10(d) - (s == shadow.end() ? 0 : s->second);
+    return 20.0 - 40.0 - 10 * path_exp * std::log10(d) - (s == shadow.end() ? 0 : s->second) -
+           (obstruction ? obstruction(a, b) : 0);
   }
   // Obstruct a pair (terrain, building) so that a relay is really needed. Doubling the
   // distance alone costs only ~7 dB, which leaves the "far" node half reachable.
@@ -149,6 +150,7 @@ class World {
   Phy phy;
   double path_exp = 2.4, fading_db = 3.0, extra_loss = 0.0;
   std::map<std::pair<NodeId, NodeId>, double> shadow;
+  std::function<double(const SimNode&, const SimNode&)> obstruction;  // extra dB, e.g. buildings
   std::vector<std::unique_ptr<SimNode>> nodes;
   std::mt19937 rng;
   uint64_t now = 1000;
